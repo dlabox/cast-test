@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 3;
+  var VERSION = 4;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -88,6 +88,22 @@
     infoPlace.textContent = place || '';
     if (typeof show === 'boolean') showInfo = show;
     info.classList.toggle('shown', showInfo && !!(date || place));
+  }
+
+  // Ce qui est affiché en ce moment, pour un téléphone qui rejoint ou reprend la session : le genre, la date et le lieu (jamais un nom
+  // de fichier ni une adresse).
+  var now = { kind: '' };
+
+  function tellNow() {
+    broadcastAll({ type: 'now', kind: now.kind, date: now.date || '', place: now.place || '', slide: !!now.slide });
+  }
+
+  function broadcastAll(message) {
+    try { context.sendCustomMessage(NS, undefined, message); } catch (e) { /* plus aucun téléphone */ }
+  }
+
+  function countSenders() {
+    try { return context.getSenders().length; } catch (e) { return 1; }
   }
 
   function send(senderId, message) {
@@ -197,6 +213,8 @@
       }
       hasPhoto = true;
       if (senderId) send(senderId, { type: 'ack', of: 'photo', transition: name, ms: ms });
+      now = { kind: 'photo', date: m.date, place: m.place, slide: !!m.slide };
+      tellNow();
       var end = running.length ? running[running.length - 1] : null;
       var finish = function () {
         if (mine !== serial) return;
@@ -218,6 +236,7 @@
     stopAnimations();
     layers.forEach(function (l) { l.classList.remove('shown'); l.querySelector('img').removeAttribute('src'); });
     hasPhoto = false;
+    if (now.kind === 'photo') now = { kind: '' };
   }
 
   // ------------------------------------------------------------------ vidéo
@@ -258,6 +277,7 @@
     videoBox.classList.remove('shown');
     clock.classList.remove('shown');
     paused.classList.remove('shown');
+    if (now.kind === 'video') now = { kind: '' };
     spinner.classList.remove('shown');
     try { playerManager.stop(); } catch (e) { /* rien en lecture */ }
   }
@@ -272,6 +292,8 @@
     videoBox.classList.add('shown');
     spinner.classList.add('shown');
     setInfo(data.date, data.place, typeof data.info === 'boolean' ? data.info : undefined);
+    now = { kind: 'video', date: data.date, place: data.place, slide: false };
+    tellNow();
   }
 
   video.addEventListener('playing', function () { spinner.classList.remove('shown'); paused.classList.remove('shown'); active(); flashClock(); });
@@ -318,6 +340,8 @@
     setInfo('', '');
     idle.classList.remove('hidden');
     active();
+    now = { kind: '' };
+    tellNow();
   }
 
   function watch() {
@@ -408,7 +432,17 @@
         idle.classList.remove('hidden');
         break;
       case 'hello':
-        send(event.senderId, { type: 'ready', version: VERSION });
+        send(event.senderId, { type: 'ready', version: VERSION, kind: now.kind, date: now.date || '', place: now.place || '', slide: !!now.slide });
+        send(event.senderId, { type: 'senders', n: countSenders() });
+        break;
+      case 'remote':
+        // Plusieurs téléphones : la commande d'un téléphone (précédent, suivant, lecture / pause) est passée aux autres ; celui qui
+        // tient la liste des photos l'exécute.
+        try {
+          context.getSenders().forEach(function (s) {
+            if (s.id !== event.senderId) send(s.id, { type: 'remote', cmd: String(m.cmd || '') });
+          });
+        } catch (e) { /* personne d'autre */ }
         break;
       case 'music':
         // Réservé à la musique de fond du diaporama (plus tard) : ignoré aujourd'hui.
@@ -445,6 +479,11 @@
   // Plus aucun téléphone connecté : le lecteur se ferme, le téléviseur revient à son écran d'accueil.
   context.addEventListener(cast.framework.system.EventType.SENDER_DISCONNECTED, function () {
     if (context.getSenders().length === 0) window.close();
+    else broadcastAll({ type: 'senders', n: countSenders() });
+  });
+  // Un téléphone de plus : chacun apprend combien ils sont (le dernier à partir arrête le lecteur, pas les autres).
+  context.addEventListener(cast.framework.system.EventType.SENDER_CONNECTED, function () {
+    broadcastAll({ type: 'senders', n: countSenders() });
   });
 
   var options = new cast.framework.CastReceiverOptions();
