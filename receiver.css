@@ -221,3 +221,15 @@ html, body {
   from { margin-bottom: 0; }
   to { margin-bottom: 3vh; }
 }
+
+/* Lancement du lecteur : un petit rond de chargement sous le nom, effacé dès que le lecteur est prêt. */
+#idle-load {
+  width: 2.6vh;
+  height: 2.6vh;
+  border: .3vh solid rgba(255, 255, 255, .2);
+  border-top-color: rgba(255, 255, 255, .7);
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+  transition: opacity .5s ease;
+}
+#idle.ready #idle-load { opacity: 0; animation: none; }

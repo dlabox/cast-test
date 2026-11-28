@@ -420,7 +420,8 @@
 
   // ------------------------------------------------------------------ démarrage
 
-  if (!window.cast || !cast.framework) return; // page ouverte dans un navigateur ordinaire : seulement l'écran d'attente
+  // Page ouverte dans un navigateur ordinaire : seulement l'écran d'attente.
+  if (!window.cast || !cast.framework) { idle.classList.add('ready'); return; }
 
   context = cast.framework.CastReceiverContext.getInstance();
   playerManager = context.getPlayerManager();
@@ -452,5 +453,7 @@
   // Une photo affichée n'est pas une « lecture » pour le Chromecast : sans cela, il fermerait le lecteur au bout de quelques minutes.
   // L'inactivité est gérée ici (voir « protection de l'écran et inactivité »).
   options.disableIdleTimeout = true;
+  // Pendant le lancement : le logo et un rond de chargement ; il s'efface quand le lecteur est prêt.
+  context.addEventListener(cast.framework.system.EventType.READY, function () { idle.classList.add('ready'); });
   context.start(options);
 })();
