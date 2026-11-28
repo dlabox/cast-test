@@ -1,0 +1,456 @@
+/*
+ * Lecteur Photos D'Labox pour Chromecast (« Custom Web Receiver »), sur le Cast Application Framework de Google.
+ *
+ * Ce que fait cette page : afficher les photos et les vidéos que le téléphone lui indique, avec une transition, une rotation,
+ * la date et le lieu. Les fichiers viennent du téléphone ou de la Freebox, sur le réseau de la maison.
+ * Ce qu'elle ne fait pas : aucun traceur, aucune statistique, aucun envoi de données, aucun stockage. Le seul script extérieur est
+ * celui de Google, obligatoire pour un lecteur Chromecast.
+ *
+ * Le téléphone parle au lecteur par le canal NS ; chaque message est un objet JSON avec un « type ».
+ */
+(function () {
+  'use strict';
+
+  var VERSION = 3;
+  var NS = 'urn:x-cast:fr.dlabox.photos';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var idle = $('idle'), veil = $('veil'), info = $('info'), infoDate = $('info-date'), infoPlace = $('info-place');
+  var videoBox = $('video-box'), video = $('video'), spinner = $('spinner');
+  var countdown = $('countdown'), stage = $('stage'), paused = $('paused');
+  var clock = $('clock'), clockFill = $('clock-fill'), clockText = $('clock-text');
+  var layers = [$('layer-a'), $('layer-b')];
+
+  var top = 0;              // la couche qui porte la photo affichée
+  var hasPhoto = false;
+  var serial = 0;           // seule la dernière photo demandée compte
+  var running = [];         // animations en cours
+  var showInfo = true;
+  var preloaded = {};       // adresse -> Image déjà chargée (la photo suivante)
+  var context = null, playerManager = null;
+
+  // ------------------------------------------------------------------ outils
+
+  function parts(layer) {
+    return { layer: layer, kb: layer.querySelector('.kb'), rot: layer.querySelector('.rot'), img: layer.querySelector('img') };
+  }
+
+  function setTurns(rot, turns, snap) {
+    var t = ((turns | 0) % 4 + 4) % 4;
+    rot.classList.toggle('snap', !!snap);
+    rot.classList.remove('t1', 't2', 't3');
+    if (t) rot.classList.add('t' + t);
+    if (snap) { void rot.offsetWidth; rot.classList.remove('snap'); }
+  }
+
+  function stopAnimations() {
+    running.forEach(function (a) { try { a.finish(); } catch (e) { /* déjà finie */ } });
+    running = [];
+  }
+
+  function animate(el, frames, ms, easing, keep) {
+    if (!el.animate) return null;
+    var a = el.animate(frames, { duration: Math.max(1, ms), easing: easing || 'ease-in-out', fill: keep ? 'forwards' : 'none' });
+    running.push(a);
+    return a;
+  }
+
+  function load(url) {
+    return new Promise(function (resolve, reject) {
+      var known = preloaded[url];
+      if (known) { resolve(known); return; }
+      var img = new Image();
+      img.onload = function () {
+        if (img.decode) img.decode().then(function () { resolve(img); }, function () { resolve(img); });
+        else resolve(img);
+      };
+      img.onerror = function () { reject(new Error('image')); };
+      img.src = url;
+    });
+  }
+
+  function preload(url) {
+    if (!url || preloaded[url]) return;
+    load(url).then(function (img) {
+      // Au plus deux photos gardées d'avance.
+      var keys = Object.keys(preloaded);
+      if (keys.length >= 2) delete preloaded[keys[0]];
+      preloaded[url] = img;
+    }, function () { /* elle sera redemandée à son tour */ });
+  }
+
+  function setInfo(date, place, show) {
+    // Protection de l'écran : la date et le lieu changent un peu de place à chaque photo.
+    if ((date || '') !== infoDate.textContent || (place || '') !== infoPlace.textContent) {
+      info.style.transform = 'translate(' + (Math.random() * 1.6).toFixed(2) + 'vw,' + (-Math.random() * 2.2).toFixed(2) + 'vh)';
+    }
+    infoDate.textContent = date || '';
+    infoPlace.textContent = place || '';
+    if (typeof show === 'boolean') showInfo = show;
+    info.classList.toggle('shown', showInfo && !!(date || place));
+  }
+
+  function send(senderId, message) {
+    try { context.sendCustomMessage(NS, senderId, message); } catch (e) { /* le téléphone est parti */ }
+  }
+
+  // ------------------------------------------------------------------ transitions
+  //
+  // « inn » : la photo qui arrive (au-dessus) ; « out » : celle qui part (en dessous). Seulement de l'opacité et des transformations,
+  // sauf « circle » (découpe), à surveiller sur un Chromecast de base.
+
+  var LINEAR = 'linear';
+
+  function slide(x, y) {
+    return function (inn, out, ms) { animate(inn.layer, [{ transform: 'translate(' + x + '%,' + y + '%)' }, { transform: 'none' }], ms); };
+  }
+
+  function wipe(axis) {
+    // Volet sans découpe : la couche glisse dans un sens, son contenu dans l'autre, à la même vitesse ; l'image reste immobile.
+    return function (inn, out, ms) {
+      var from = axis === 'x' ? 'translateX(-100%)' : 'translateY(-100%)';
+      var back = axis === 'x' ? 'translateX(100%)' : 'translateY(100%)';
+      animate(inn.layer, [{ transform: from }, { transform: 'none' }], ms, LINEAR);
+      animate(inn.kb, [{ transform: back }, { transform: 'none' }], ms, LINEAR);
+    };
+  }
+
+  var TRANSITIONS = {
+    none: function () {},
+    fade: function (inn, out, ms) { animate(inn.layer, [{ opacity: 0 }, { opacity: 1 }], ms); },
+    fadeBlack: function (inn, out, ms) {
+      animate(out.layer, [{ opacity: 1 }, { opacity: 0, offset: 0.5 }, { opacity: 0 }], ms, LINEAR);
+      animate(inn.layer, [{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }], ms, LINEAR);
+    },
+    fadeWhite: function (inn, out, ms) {
+      animate(veil, [{ opacity: 0 }, { opacity: 1, offset: 0.5 }, { opacity: 0 }], ms, LINEAR);
+      animate(inn.layer, [{ opacity: 0 }, { opacity: 0, offset: 0.49 }, { opacity: 1, offset: 0.5 }, { opacity: 1 }], ms, LINEAR);
+    },
+    slideLeft: slide(100, 0),
+    slideRight: slide(-100, 0),
+    slideUp: slide(0, 100),
+    slideDown: slide(0, -100),
+    push: function (inn, out, ms) {
+      animate(inn.layer, [{ transform: 'translateX(100%)' }, { transform: 'none' }], ms);
+      animate(out.layer, [{ transform: 'none' }, { transform: 'translateX(-100%)' }], ms);
+    },
+    zoomIn: function (inn, out, ms) { animate(inn.layer, [{ transform: 'scale(.7)', opacity: 0 }, { transform: 'none', opacity: 1 }], ms); },
+    zoomOut: function (inn, out, ms) { animate(inn.layer, [{ transform: 'scale(1.3)', opacity: 0 }, { transform: 'none', opacity: 1 }], ms); },
+    kenBurns: function (inn, out, ms) { animate(inn.layer, [{ opacity: 0 }, { opacity: 1 }], ms); },
+    wipeH: wipe('x'),
+    wipeV: wipe('y'),
+    circle: function (inn, out, ms) {
+      animate(inn.layer, [{ clipPath: 'circle(0% at 50% 50%)' }, { clipPath: 'circle(75% at 50% 50%)' }], ms);
+    },
+    rotateFade: function (inn, out, ms) {
+      animate(inn.layer, [{ transform: 'rotate(-5deg) scale(1.08)', opacity: 0 }, { transform: 'none', opacity: 1 }], ms);
+    },
+    flip: function (inn, out, ms) {
+      animate(out.layer, [{ transform: 'rotateY(0deg)' }, { transform: 'rotateY(90deg)', offset: 0.5 }, { transform: 'rotateY(90deg)' }], ms, LINEAR);
+      animate(inn.layer, [{ transform: 'rotateY(-90deg)' }, { transform: 'rotateY(-90deg)', offset: 0.5 }, { transform: 'rotateY(0deg)' }], ms, LINEAR);
+    }
+  };
+
+  // Ken Burns : zoom et déplacement lents pendant toute la durée d'affichage ; la direction change à chaque photo.
+  var KEN_BURNS = [
+    ['scale(1) translate(0,0)', 'scale(1.22) translate(-3%,-2%)'],
+    ['scale(1.22) translate(3%,2%)', 'scale(1) translate(0,0)'],
+    ['scale(1) translate(0,0)', 'scale(1.22) translate(3%,-2%)'],
+    ['scale(1.22) translate(-3%,2%)', 'scale(1) translate(0,0)'],
+    ['scale(1.05) translate(-3%,0)', 'scale(1.18) translate(3%,0)'],
+    ['scale(1.18) translate(0,2.5%)', 'scale(1.05) translate(0,-2.5%)']
+  ];
+
+  // ------------------------------------------------------------------ photo
+
+  function showPhoto(m, senderId) {
+    var mine = ++serial;
+    preload(m.next);
+    // Une photo longue à venir : le rond de chargement, après un court délai.
+    var slow = setTimeout(function () { if (mine === serial && !videoShown) spinner.classList.add('shown'); }, 700);
+    load(m.url).then(function (img) {
+      clearTimeout(slow);
+      if (mine !== serial) return;
+      spinner.classList.remove('shown');
+      delete preloaded[m.url];
+      stopVideo();
+      stopAnimations();
+      var out = parts(layers[top]);
+      top = 1 - top;
+      var inn = parts(layers[top]);
+      inn.img.src = img.src;
+      setTurns(inn.rot, m.turns || 0, true);
+      inn.kb.getAnimations && inn.kb.getAnimations().forEach(function (a) { a.cancel(); });
+      inn.layer.style.zIndex = 2;
+      out.layer.style.zIndex = 1;
+      inn.layer.classList.add('shown');
+      idle.classList.add('hidden');
+      setInfo(m.date, m.place, typeof m.info === 'boolean' ? m.info : undefined);
+      var name = hasPhoto ? (m.transition || 'fade') : 'fade';
+      var run = TRANSITIONS[name] || TRANSITIONS.fade;
+      var ms = name === 'none' ? 1 : Math.max(1, Math.min(6000, m.ms || 800));
+      run(inn, out, ms);
+      if (name === 'kenBurns') {
+        var k = KEN_BURNS[Math.abs(m.kb | 0) % KEN_BURNS.length];
+        // Pas dans la liste des animations « à finir » : elle dure tout l'affichage et garde sa dernière image.
+        if (inn.kb.animate) inn.kb.animate([{ transform: k[0] }, { transform: k[1] }], { duration: ms + Math.max(1000, m.hold || 5000) + 2500, easing: 'linear', fill: 'forwards' });
+      }
+      hasPhoto = true;
+      if (senderId) send(senderId, { type: 'ack', of: 'photo', transition: name, ms: ms });
+      var end = running.length ? running[running.length - 1] : null;
+      var finish = function () {
+        if (mine !== serial) return;
+        out.layer.classList.remove('shown');
+        out.img.removeAttribute('src');
+      };
+      if (end && end.finished) end.finished.then(finish, function () {});
+      else setTimeout(finish, ms + 30);
+    }, function () {
+      clearTimeout(slow);
+      if (mine !== serial) return;
+      spinner.classList.remove('shown');
+      if (senderId) send(senderId, { type: 'photoError', url: m.url });
+    });
+  }
+
+  function clearPhotos() {
+    serial++;
+    stopAnimations();
+    layers.forEach(function (l) { l.classList.remove('shown'); l.querySelector('img').removeAttribute('src'); });
+    hasPhoto = false;
+  }
+
+  // ------------------------------------------------------------------ vidéo
+
+  var videoRot = videoBox.querySelector('.rot');
+  var clockTimer = null;
+  var videoShown = false;
+
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function time(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return h > 0 ? h + ':' + two(m) + ':' + two(r) : m + ':' + two(r);
+  }
+
+  function drawClock() {
+    var d = video.duration, t = video.currentTime;
+    if (!isFinite(d) || d <= 0) { clockText.textContent = time(t); clockFill.style.transform = 'scaleX(0)'; return; }
+    clockText.textContent = time(t) + ' / ' + time(d);
+    clockFill.style.transform = 'scaleX(' + Math.min(1, t / d) + ')';
+  }
+
+  // Le temps apparaît à chaque action (lecture, pause, déplacement) puis s'efface après quelques secondes.
+  function flashClock() {
+    if (!videoShown) return;
+    drawClock();
+    clock.classList.add('shown');
+    clearTimeout(clockTimer);
+    clockTimer = setTimeout(function () {
+      // En pause, la position reste affichée.
+      if (!(videoShown && video.paused && !video.ended)) clock.classList.remove('shown');
+    }, 4000);
+  }
+
+  function stopVideo() {
+    if (!videoShown) return;
+    videoShown = false;
+    videoBox.classList.remove('shown');
+    clock.classList.remove('shown');
+    paused.classList.remove('shown');
+    spinner.classList.remove('shown');
+    try { playerManager.stop(); } catch (e) { /* rien en lecture */ }
+  }
+
+  function startVideo(data) {
+    serial++;
+    stopAnimations();
+    clearPhotos();
+    idle.classList.add('hidden');
+    videoShown = true;
+    setTurns(videoRot, data.turns || 0, true);
+    videoBox.classList.add('shown');
+    spinner.classList.add('shown');
+    setInfo(data.date, data.place, typeof data.info === 'boolean' ? data.info : undefined);
+  }
+
+  video.addEventListener('playing', function () { spinner.classList.remove('shown'); paused.classList.remove('shown'); active(); flashClock(); });
+  video.addEventListener('waiting', function () { if (videoShown) spinner.classList.add('shown'); });
+  // En pause : le signe « pause », le nom de l'application et la position restent affichés (règles de Google Cast).
+  video.addEventListener('pause', function () {
+    if (!videoShown || video.ended) return;
+    active();
+    drawClock();
+    clearTimeout(clockTimer);
+    clock.classList.add('shown');
+    paused.classList.add('shown');
+  });
+  video.addEventListener('seeking', flashClock);
+  video.addEventListener('seeked', flashClock);
+  video.addEventListener('timeupdate', function () { if (clock.classList.contains('shown')) drawClock(); });
+  video.addEventListener('ended', function () { clock.classList.remove('shown'); paused.classList.remove('shown'); active(); });
+
+  // ------------------------------------------------------------------ protection de l'écran et inactivité
+  //
+  // Règles de Google Cast : rien de fixe trop longtemps à l'écran, et un lecteur qui ne sert plus se ferme.
+  //  - écran d'attente : le logo change de place toutes les 45 secondes ; après 5 minutes sans rien, le lecteur se ferme ;
+  //  - photo ou vidéo en pause, sans aucune commande : après 5 minutes, l'image s'assombrit et bouge très lentement ; après 20 minutes,
+  //    retour à l'écran d'attente (puis fermeture 5 minutes plus tard).
+  // Une vidéo en lecture ou un diaporama (chaque photo est une commande) ne sont jamais concernés.
+
+  var DRIFT_MS = 45000, SAVER_MS = 5 * 60000, STILL_MS = 20 * 60000, IDLE_MS = 5 * 60000;
+  var lastActive = Date.now();
+  var saver = false;
+
+  function active() {
+    lastActive = Date.now();
+    if (saver) { saver = false; stage.classList.remove('saver'); }
+  }
+
+  function broadcast(message) {
+    try { context.sendCustomMessage(NS, undefined, message); } catch (e) { /* plus aucun téléphone */ }
+  }
+
+  function toIdle() {
+    stopCountdown();
+    stopVideo();
+    clearPhotos();
+    setInfo('', '');
+    idle.classList.remove('hidden');
+    active();
+  }
+
+  function watch() {
+    if (videoShown && !video.paused && !video.ended) { active(); return; }
+    var still = Date.now() - lastActive;
+    if (hasPhoto || videoShown) {
+      if (still >= STILL_MS) {
+        toIdle();
+        broadcast({ type: 'idled', minutes: Math.round(STILL_MS / 60000) });
+      } else if (still >= SAVER_MS && !saver) {
+        saver = true;
+        stage.classList.add('saver');
+      }
+    } else if (still >= IDLE_MS) {
+      broadcast({ type: 'bye', reason: 'idle' });
+      setTimeout(function () {
+        try { context.stop(); } catch (e) { window.close(); }
+      }, 400);
+    }
+  }
+
+  function driftIdle() {
+    var x = (Math.random() * 56 - 28).toFixed(1), y = (Math.random() * 44 - 22).toFixed(1);
+    idle.style.transform = 'translate(' + x + 'vw,' + y + 'vh)';
+  }
+
+  setInterval(driftIdle, DRIFT_MS);
+
+  // ------------------------------------------------------------------ compte à rebours (fin d'une vidéo)
+  //
+  // Le téléphone donne la durée et la phrase (dans la langue de l'application, avec « {s} » à la place des secondes) ; c'est lui qui
+  // déconnecte à la fin. Ici, on ne fait que l'écrire, discrètement, en bas de l'écran.
+
+  var countTimer = null;
+
+  function stopCountdown() {
+    clearInterval(countTimer);
+    countTimer = null;
+    countdown.classList.remove('shown');
+  }
+
+  function startCountdown(seconds, text) {
+    stopCountdown();
+    var left = Math.max(0, seconds | 0);
+    if (!left) return;
+    var draw = function () { countdown.textContent = String(text || '{s}').replace('{s}', left); };
+    draw();
+    countdown.classList.add('shown');
+    countTimer = setInterval(function () {
+      left--;
+      if (left <= 0) { stopCountdown(); return; }
+      draw();
+    }, 1000);
+  }
+
+  // ------------------------------------------------------------------ messages du téléphone
+
+  function onMessage(event) {
+    var m = event.data || {};
+    active();
+    switch (m.type) {
+      case 'photo':
+        stopCountdown();
+        if (m.url) showPhoto(m, event.senderId);
+        break;
+      case 'countdown':
+        startCountdown(m.seconds, m.text);
+        send(event.senderId, { type: 'ack', of: 'countdown', seconds: m.seconds | 0 });
+        break;
+      case 'rotate':
+        if (videoShown) setTurns(videoRot, m.turns || 0, false);
+        else if (hasPhoto) setTurns(parts(layers[top]).rot, m.turns || 0, false);
+        send(event.senderId, { type: 'ack', of: 'rotate', turns: m.turns | 0 });
+        break;
+      case 'info':
+        showInfo = !!m.show;
+        info.classList.toggle('shown', showInfo && !!(infoDate.textContent || infoPlace.textContent));
+        send(event.senderId, { type: 'ack', of: 'info', show: showInfo });
+        break;
+      case 'preload':
+        preload(m.url);
+        break;
+      case 'clear':
+        stopCountdown();
+        stopVideo();
+        clearPhotos();
+        setInfo('', '');
+        idle.classList.remove('hidden');
+        break;
+      case 'hello':
+        send(event.senderId, { type: 'ready', version: VERSION });
+        break;
+      case 'music':
+        // Réservé à la musique de fond du diaporama (plus tard) : ignoré aujourd'hui.
+        break;
+      default:
+        break;
+    }
+  }
+
+  // ------------------------------------------------------------------ démarrage
+
+  if (!window.cast || !cast.framework) return; // page ouverte dans un navigateur ordinaire : seulement l'écran d'attente
+
+  context = cast.framework.CastReceiverContext.getInstance();
+  playerManager = context.getPlayerManager();
+  playerManager.setMediaElement(video);
+
+  playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, function (request) {
+    var data = (request.media && request.media.customData && request.media.customData.dlabox) || {};
+    stopCountdown();
+    active();
+    startVideo(data);
+    return request;
+  });
+
+  context.addCustomMessageListener(NS, onMessage);
+
+  // Aucun journal sur le téléviseur : ni le lecteur ni la bibliothèque de Google n'y écrivent (aucune donnée personnelle possible).
+  try { context.setLoggerLevel(cast.framework.LoggerLevel.NONE); } catch (e) { /* ancienne bibliothèque */ }
+
+  setInterval(watch, 15000);
+
+  // Plus aucun téléphone connecté : le lecteur se ferme, le téléviseur revient à son écran d'accueil.
+  context.addEventListener(cast.framework.system.EventType.SENDER_DISCONNECTED, function () {
+    if (context.getSenders().length === 0) window.close();
+  });
+
+  var options = new cast.framework.CastReceiverOptions();
+  options.customNamespaces = {};
+  options.customNamespaces[NS] = cast.framework.system.MessageType.JSON;
+  // Une photo affichée n'est pas une « lecture » pour le Chromecast : sans cela, il fermerait le lecteur au bout de quelques minutes.
+  // L'inactivité est gérée ici (voir « protection de l'écran et inactivité »).
+  options.disableIdleTimeout = true;
+  context.start(options);
+})();

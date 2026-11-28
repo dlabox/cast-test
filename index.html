@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>Photos D'Labox</title>
+<link rel="stylesheet" href="receiver.css">
+<!-- Seul script extérieur : le Cast Application Framework de Google, obligatoire pour tout lecteur Chromecast. -->
+<script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+</head>
+<body>
+<div id="stage">
+  <div id="idle">
+    <img id="logo" src="logo.png" alt="">
+    <div id="idle-name">Photos D'Labox</div>
+  </div>
+  <div class="layer" id="layer-a"><div class="kb"><div class="rot"><img alt=""></div></div></div>
+  <div class="layer" id="layer-b"><div class="kb"><div class="rot"><img alt=""></div></div></div>
+  <div id="veil"></div>
+  <div id="video-box"><div class="rot"><video id="video" playsinline></video></div></div>
+  <div id="spinner"></div>
+  <div id="info"><span id="info-date"></span><span id="info-place"></span></div>
+  <div id="countdown"></div>
+  <div id="paused"><span id="paused-bars"></span><span>Photos D'Labox</span></div>
+  <div id="dim"></div>
+  <div id="clock"><div id="clock-bar"><div id="clock-fill"></div></div><div id="clock-text"></div></div>
+  <!-- Place réservée à une musique de fond du diaporama (plus tard) : rien n'est lu aujourd'hui. -->
+  <audio id="music" preload="none"></audio>
+</div>
+<script src="receiver.js"></script>
+</body>
+</html>
