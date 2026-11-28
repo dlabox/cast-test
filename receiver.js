@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 4;
+  var VERSION = 5;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -396,6 +396,86 @@
       draw();
     }, 1000);
   }
+
+  // ------------------------------------------------------------------ télécommande du téléviseur (version 5)
+  //
+  // Boîtier Chromecast avec Google TV, téléviseurs avec Google TV ou Android TV intégré : quand l'appareil transmet les touches de sa
+  // télécommande à la page, elles commandent le lecteur. S'il n'en transmet aucune, rien ne change.
+  //   OK : pause ou reprise · gauche / droite : photo précédente / suivante (diaporama), ou −/+ 10 s (vidéo)
+  //   haut / bas : afficher / masquer la date et le lieu · Retour : arrêter et revenir à l'écran d'attente
+  // Les photos sont tenues par le téléphone : « précédent », « suivant », « lecture / pause » et « arrêter » lui sont demandés.
+  // Chaque touche est annoncée aux téléphones (pour leur journal), sans rien d'autre que son nom.
+
+  var KEY_NAMES = {
+    Enter: 'ok', ' ': 'ok', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+    Backspace: 'back', Escape: 'back', GoBack: 'back', BrowserBack: 'back',
+    MediaPlayPause: 'playpause', MediaPlay: 'play', MediaPause: 'pause',
+    MediaTrackNext: 'next', MediaTrackPrevious: 'prev', MediaFastForward: 'forward', MediaRewind: 'rewind'
+  };
+  var KEY_CODES = {
+    13: 'ok', 32: 'ok', 37: 'left', 39: 'right', 38: 'up', 40: 'down', 8: 'back', 27: 'back', 461: 'back', 10009: 'back',
+    179: 'playpause', 415: 'play', 19: 'pause', 176: 'next', 177: 'prev', 417: 'forward', 412: 'rewind', 228: 'forward', 227: 'rewind'
+  };
+
+  function askPhones(cmd) {
+    broadcastAll({ type: 'remote', cmd: cmd, from: 'tv' });
+  }
+
+  function seekBy(seconds) {
+    var d = video.duration;
+    var t = Math.max(0, video.currentTime + seconds);
+    if (isFinite(d) && d > 0) t = Math.min(d, t);
+    try { playerManager.seek(t); } catch (e) { video.currentTime = t; }
+  }
+
+  function onKey(event) {
+    var name = KEY_NAMES[event.key] || KEY_CODES[event.keyCode];
+    if (!name) return;
+    active();
+    var did = '';
+    switch (name) {
+      case 'ok':
+        if (videoShown) {
+          if (video.paused) { try { playerManager.play(); } catch (e) { video.play(); } did = 'play'; }
+          else { try { playerManager.pause(); } catch (e) { video.pause(); } did = 'pause'; }
+        } else if (hasPhoto) { askPhones('toggle'); did = 'toggle'; }
+        break;
+      case 'playpause':
+      case 'play':
+      case 'pause':
+        // Pour une vidéo, la bibliothèque de Google traite elle-même ces touches : on ne les double pas.
+        if (!videoShown && hasPhoto) { askPhones('toggle'); did = 'toggle'; }
+        break;
+      case 'left':
+      case 'right':
+        if (videoShown) { seekBy(name === 'left' ? -10 : 10); did = name === 'left' ? '-10s' : '+10s'; }
+        else if (hasPhoto) { askPhones(name === 'left' ? 'prev' : 'next'); did = name === 'left' ? 'prev' : 'next'; }
+        break;
+      case 'prev':
+      case 'next':
+        if (hasPhoto || videoShown) { askPhones(name); did = name; }
+        break;
+      case 'rewind':
+      case 'forward':
+        if (videoShown) { seekBy(name === 'rewind' ? -10 : 10); did = name === 'rewind' ? '-10s' : '+10s'; }
+        break;
+      case 'up':
+      case 'down':
+        showInfo = name === 'up';
+        info.classList.toggle('shown', showInfo && !!(infoDate.textContent || infoPlace.textContent));
+        broadcastAll({ type: 'infoChanged', show: showInfo });
+        did = showInfo ? 'info-on' : 'info-off';
+        break;
+      case 'back':
+        // Sur l'écran d'attente, la touche est laissée au téléviseur (il quitte le lecteur).
+        if (hasPhoto || videoShown) { askPhones('stop'); toIdle(); did = 'idle'; }
+        break;
+    }
+    broadcastAll({ type: 'key', key: name, did: did });
+    if (did) { try { event.preventDefault(); } catch (e) { /* touche du système */ } }
+  }
+
+  document.addEventListener('keydown', onKey);
 
   // ------------------------------------------------------------------ messages du téléphone
 

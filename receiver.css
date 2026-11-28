@@ -233,3 +233,7 @@ html, body {
   transition: opacity .5s ease;
 }
 #idle.ready #idle-load { opacity: 0; animation: none; }
+
+/* Version 5 : la date et le lieu, le temps de la vidéo et le rond de chargement sont au-dessus des photos (les couches des photos
+   prennent un rang 1 ou 2 pendant une transition : sans rang, ces éléments passaient dessous et ne se voyaient jamais). */
+#info, #clock, #spinner { z-index: 7; }
