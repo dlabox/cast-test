@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 5;
+  var VERSION = 6;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -102,8 +102,31 @@
     try { context.sendCustomMessage(NS, undefined, message); } catch (e) { /* plus aucun téléphone */ }
   }
 
+  // Version 6 — **les téléphones qui comptent sont ceux qui parlent sur notre canal**, et qui ont donné signe de vie depuis peu. La
+  // liste du Chromecast contient aussi des connexions qui ne sont pas les nôtres (le téléviseur lui-même, Google Home…) : le 28/11,
+  // « 3 téléphones » pour un seul, et « Déconnecter » ne fermait plus le lecteur.
+  var ours = {};          // identifiant de connexion -> heure du dernier message sur notre canal
+  var OURS_MS = 70000;    // l'application envoie un signe de vie toutes les 20 secondes
+
   function countSenders() {
-    try { return context.getSenders().length; } catch (e) { return 1; }
+    var live = null;
+    try { live = {}; context.getSenders().forEach(function (s) { live[s.id] = true; }); } catch (e) { live = null; }
+    var n = 0, t = Date.now();
+    Object.keys(ours).forEach(function (id) {
+      if ((live && !live[id]) || t - ours[id] > OURS_MS) delete ours[id];
+      else n++;
+    });
+    return n;
+  }
+
+  function tellSenders() {
+    broadcastAll({ type: 'senders', n: countSenders(), ours: true });
+  }
+
+  // Le lecteur est-il vraiment à l'écran ? (Touche Accueil de la télécommande : il continue en arrière-plan, sans rien afficher.)
+  var cafVisible = true;
+  function isVisible() {
+    return cafVisible && document.visibilityState !== 'hidden';
   }
 
   function send(senderId, message) {
@@ -482,6 +505,10 @@
   function onMessage(event) {
     var m = event.data || {};
     active();
+    // Ce téléphone parle sur notre canal : c'est un téléphone D'Labox.
+    var known = countSenders();
+    if (event.senderId) ours[event.senderId] = Date.now();
+    if (countSenders() !== known) tellSenders();
     switch (m.type) {
       case 'photo':
         stopCountdown();
@@ -512,8 +539,12 @@
         idle.classList.remove('hidden');
         break;
       case 'hello':
-        send(event.senderId, { type: 'ready', version: VERSION, kind: now.kind, date: now.date || '', place: now.place || '', slide: !!now.slide });
-        send(event.senderId, { type: 'senders', n: countSenders() });
+        send(event.senderId, { type: 'ready', version: VERSION, visible: isVisible(), kind: now.kind, date: now.date || '', place: now.place || '', slide: !!now.slide });
+        send(event.senderId, { type: 'senders', n: countSenders(), ours: true });
+        break;
+      case 'ping':
+        // Signe de vie du téléphone (toutes les 20 s) ; la réponse dit si le lecteur est toujours à l'écran.
+        send(event.senderId, { type: 'pong', visible: isVisible(), n: countSenders(), ours: true });
         break;
       case 'remote':
         // Plusieurs téléphones : la commande d'un téléphone (précédent, suivant, lecture / pause) est passée aux autres ; celui qui
@@ -557,14 +588,42 @@
   setInterval(watch, 15000);
 
   // Plus aucun téléphone connecté : le lecteur se ferme, le téléviseur revient à son écran d'accueil.
+  var lonely = null;
   context.addEventListener(cast.framework.system.EventType.SENDER_DISCONNECTED, function () {
-    if (context.getSenders().length === 0) window.close();
-    else broadcastAll({ type: 'senders', n: countSenders() });
+    if (context.getSenders().length === 0) { window.close(); return; }
+    tellSenders();
+    // Il reste des connexions, mais plus aucun téléphone D'Labox : le lecteur se ferme après un court délai (une reconnexion l'annule).
+    if (countSenders() === 0 && !lonely) {
+      lonely = setTimeout(function () {
+        lonely = null;
+        if (countSenders() > 0) return;
+        try { context.stop(); } catch (e) { window.close(); }
+      }, 15000);
+    }
   });
-  // Un téléphone de plus : chacun apprend combien ils sont (le dernier à partir arrête le lecteur, pas les autres).
-  context.addEventListener(cast.framework.system.EventType.SENDER_CONNECTED, function () {
-    broadcastAll({ type: 'senders', n: countSenders() });
-  });
+  // Un téléphone de plus : il se fera connaître par son premier message sur notre canal.
+  context.addEventListener(cast.framework.system.EventType.SENDER_CONNECTED, function () { tellSenders(); });
+
+  // Version 6 — le lecteur n'est plus à l'écran (touche Accueil, autre application lancée sur le téléviseur) : il se ferme proprement
+  // après un court délai, en prévenant les téléphones. Resté en arrière-plan, il recevait les photos sans jamais les afficher.
+  var hiddenTimer = null;
+  function onVisibility() {
+    if (isVisible()) { clearTimeout(hiddenTimer); hiddenTimer = null; return; }
+    if (hiddenTimer) return;
+    hiddenTimer = setTimeout(function () {
+      hiddenTimer = null;
+      if (isVisible()) return;
+      broadcastAll({ type: 'bye', reason: 'hidden' });
+      setTimeout(function () { try { context.stop(); } catch (e) { window.close(); } }, 400);
+    }, 8000);
+  }
+  document.addEventListener('visibilitychange', onVisibility);
+  try {
+    context.addEventListener(cast.framework.system.EventType.VISIBILITY_CHANGED, function (e) {
+      cafVisible = !(e && e.isVisible === false);
+      onVisibility();
+    });
+  } catch (e) { /* ancienne bibliothèque : l'état de la page suffit */ }
 
   var options = new cast.framework.CastReceiverOptions();
   options.customNamespaces = {};
