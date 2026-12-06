@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 8;
+  var VERSION = 9;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -472,6 +472,8 @@
   }
 
   function startVideo(data) {
+    // Version 9 : cadre photo « Les lire sans le son » — jamais de son (le téléphone le demande avec la vidéo).
+    video.muted = data.muted === true;
     serial++;
     stopAnimations();
     clearPhotos();
