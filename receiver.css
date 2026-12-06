@@ -109,6 +109,21 @@ html, body {
   animation: spin 1s linear infinite;
 }
 #spinner.shown { opacity: 1; }
+/* Version 8 : ce qui se charge, sous le rond (« Photo » ou « Vidéo », la date si « Date et lieu » est allumé). */
+#loading {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(50% + 5vh);
+  text-align: center;
+  font-size: 2.2vh;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .8);
+  text-shadow: 0 0 .8vh rgba(0, 0, 0, .9);
+  opacity: 0;
+  transition: opacity .3s ease;
+}
+#loading.shown { opacity: 1; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- date et lieu, dans un coin */
@@ -236,7 +251,7 @@ html, body {
 
 /* Version 5 : la date et le lieu, le temps de la vidéo et le rond de chargement sont au-dessus des photos (les couches des photos
    prennent un rang 1 ou 2 pendant une transition : sans rang, ces éléments passaient dessous et ne se voyaient jamais). */
-#info, #clock, #spinner { z-index: 7; }
+#info, #clock, #spinner, #loading { z-index: 7; }
 
 /* ---------- version 7 : fond flouté (comme sur le téléphone) */
 /* Une très petite image, préparée une fois par photo (floue et assombrie), simplement agrandie : aucun flou calculé à l'écran. */

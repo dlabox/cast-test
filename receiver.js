@@ -11,12 +11,12 @@
 (function () {
   'use strict';
 
-  var VERSION = 7;
+  var VERSION = 8;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
   var idle = $('idle'), veil = $('veil'), info = $('info'), infoDate = $('info-date'), infoPlace = $('info-place');
-  var videoBox = $('video-box'), video = $('video'), spinner = $('spinner');
+  var videoBox = $('video-box'), video = $('video'), spinner = $('spinner'), loading = $('loading');
   var countdown = $('countdown'), stage = $('stage'), paused = $('paused');
   var clock = $('clock'), clockFill = $('clock-fill'), clockText = $('clock-text');
   var layers = [$('layer-a'), $('layer-b')];
@@ -77,6 +77,26 @@
       if (keys.length >= 2) delete preloaded[keys[0]];
       preloaded[url] = img;
     }, function () { /* elle sera redemandée à son tour */ });
+  }
+
+  // Version 8 — pendant le chargement, ce qui se charge est écrit sous le rond (règle de Google Cast : identifier le contenu) :
+  // « Photo » ou « Vidéo » (texte donné par le téléphone, dans sa langue), et la date seulement si « Date et lieu » est allumé. Jamais un
+  // nom de fichier ni un lieu.
+  function spinOn(m) {
+    var label = (m && typeof m.label === 'string') ? m.label : '';
+    var date = (m && showInfoFor(m) && typeof m.date === 'string') ? m.date : '';
+    loading.textContent = label && date ? label + ' \u00b7 ' + date : (label || '');
+    spinner.classList.add('shown');
+    loading.classList.toggle('shown', !!loading.textContent);
+  }
+
+  function spinOff() {
+    spinner.classList.remove('shown');
+    loading.classList.remove('shown');
+  }
+
+  function showInfoFor(m) {
+    return typeof m.info === 'boolean' ? m.info : showInfo;
   }
 
   function setInfo(date, place, show) {
@@ -347,11 +367,11 @@
     var mine = ++serial;
     preload(m.next);
     // Une photo longue à venir : le rond de chargement, après un court délai.
-    var slow = setTimeout(function () { if (mine === serial && !videoShown) spinner.classList.add('shown'); }, 700);
+    var slow = setTimeout(function () { if (mine === serial && !videoShown) spinOn(m); }, 700);
     load(m.url).then(function (img) {
       clearTimeout(slow);
       if (mine !== serial) return;
-      spinner.classList.remove('shown');
+      spinOff();
       delete preloaded[m.url];
       stopVideo();
       stopAnimations();
@@ -394,7 +414,7 @@
     }, function () {
       clearTimeout(slow);
       if (mine !== serial) return;
-      spinner.classList.remove('shown');
+      spinOff();
       if (senderId) send(senderId, { type: 'photoError', url: m.url });
     });
   }
@@ -447,7 +467,7 @@
     clock.classList.remove('shown');
     paused.classList.remove('shown');
     if (now.kind === 'video') now = { kind: '' };
-    spinner.classList.remove('shown');
+    spinOff();
     try { playerManager.stop(); } catch (e) { /* rien en lecture */ }
   }
 
@@ -459,13 +479,13 @@
     videoShown = true;
     setTurns(videoRot, data.turns || 0, true);
     videoBox.classList.add('shown');
-    spinner.classList.add('shown');
+    spinOn(data);
     setInfo(data.date, data.place, typeof data.info === 'boolean' ? data.info : undefined);
     now = { kind: 'video', date: data.date, place: data.place, slide: false };
     tellNow();
   }
 
-  video.addEventListener('playing', function () { spinner.classList.remove('shown'); paused.classList.remove('shown'); active(); flashClock(); });
+  video.addEventListener('playing', function () { spinOff(); paused.classList.remove('shown'); active(); flashClock(); });
   video.addEventListener('waiting', function () { if (videoShown) spinner.classList.add('shown'); });
   // En pause : le signe « pause », le nom de l'application et la position restent affichés (règles de Google Cast).
   video.addEventListener('pause', function () {
