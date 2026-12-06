@@ -204,10 +204,11 @@
   //
   // Comme sur le téléphone : derrière une photo qui ne remplit pas l'écran, la même photo très floue, agrandie et un peu assombrie, au
   // lieu des bandes noires. Le Chromecast est peu puissant : aucun flou calculé à l'écran. Une très petite image (64 × 36 points) est
-  // préparée **une seule fois par photo** (dessinée réduite, floutée et assombrie dans ce petit cadre), puis seulement agrandie par
+  // préparée **une seule fois par photo** (dessinée dans un cadre minuscule puis agrandie avec lissage, ce qui la rend floue, et assombrie), puis seulement agrandie par
   // l'affichage. Elle fait partie de la couche de la photo : pendant un fondu, elle change avec elle. Jamais pour une vidéo.
 
-  var BLUR_PX = 3;     // flou dans la petite image (en points de cette petite image)
+  var BLUR_W = 16, BLUR_H = 9;   // le cadre minuscule qui donne le flou
+  var smallFrame = null;
   var VEIL = 0.35;     // assombri comme sur le téléphone
 
   function drawBackdrop(p, img, turns, on) {
@@ -221,16 +222,23 @@
       if (!iw || !ih) { p.layer.classList.remove('blur'); return; }
       // L'image (tournée comme la photo) couvre tout le petit cadre, un peu plus grande pour que le flou n'éclaircisse pas les bords.
       var rw = t % 2 ? ih : iw, rh = t % 2 ? iw : ih;
-      var s = Math.max(w / rw, h / rh) * 1.12;
-      ctx.save();
-      ctx.fillStyle = '#000';
-      ctx.fillRect(0, 0, w, h);
-      try { ctx.filter = 'blur(' + BLUR_PX + 'px)'; } catch (e) { /* sans filtre : la réduction suffit à adoucir */ }
+      // Le flou vient de la réduction : l'image est dessinée dans un cadre minuscule (16 × 9 points), puis ce cadre est agrandi dans le
+      // petit fond, avec lissage. Aucun filtre (règle du lecteur : opacité et transformations seulement).
+      var tiny = smallFrame || (smallFrame = document.createElement('canvas'));
+      tiny.width = BLUR_W;
+      tiny.height = BLUR_H;
+      var t2 = tiny.getContext('2d');
+      var k = Math.max(BLUR_W / rw, BLUR_H / rh) * 1.12;
+      t2.save();
+      t2.fillStyle = '#000';
+      t2.fillRect(0, 0, BLUR_W, BLUR_H);
+      t2.imageSmoothingEnabled = true;
+      t2.translate(BLUR_W / 2, BLUR_H / 2);
+      t2.rotate(t * Math.PI / 2);
+      t2.drawImage(img, -iw * k / 2, -ih * k / 2, iw * k, ih * k);
+      t2.restore();
       ctx.imageSmoothingEnabled = true;
-      ctx.translate(w / 2, h / 2);
-      ctx.rotate(t * Math.PI / 2);
-      ctx.drawImage(img, -iw * s / 2, -ih * s / 2, iw * s, ih * s);
-      ctx.restore();
+      ctx.drawImage(tiny, 0, 0, w, h);
       ctx.fillStyle = 'rgba(0,0,0,' + VEIL + ')';
       ctx.fillRect(0, 0, w, h);
     } catch (e) {
