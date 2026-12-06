@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 9;
+  var VERSION = 10;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -276,7 +276,22 @@
   // moins), ou quand le téléphone le demande (fin du diaporama). Le délai d'inactivité de la bibliothèque de Google est déjà désactivé
   // (`disableIdleTimeout`, plus bas). Ce que le lecteur a pu faire est dit au téléphone (son journal), jamais écrit sur le téléviseur.
 
-  var awakeVideo = $('awake');
+  // Version 10 — la vidéo muette n'est plus dans la page dès le départ : la bibliothèque de Google prenait le premier élément vidéo de
+  // la page (la vidéo muette, cachée sous la boîte noire de la vidéo) pour lire la vraie vidéo — le téléviseur téléchargeait et lisait,
+  // mais n'affichait rien, et le rond de chargement ne partait jamais. Elle est créée ici, après le démarrage, tout en dessous.
+  var awakeVideo = null;
+  function awakeElement() {
+    if (awakeVideo) return awakeVideo;
+    try {
+      awakeVideo = document.createElement('video');
+      awakeVideo.id = 'awake';
+      awakeVideo.muted = true;
+      awakeVideo.setAttribute('muted', '');
+      awakeVideo.setAttribute('playsinline', '');
+      stage.insertBefore(awakeVideo, stage.firstChild);
+    } catch (e) { awakeVideo = null; }
+    return awakeVideo;
+  }
   var awakeOn = false, awakeUntil = 0, awakeLock = null, awakeCanvas = null, awakeTick = null, awakeHow = '';
 
   function awakeMethods() {
@@ -304,6 +319,9 @@
   }
 
   function startAwakeVideo() {
+    // Version 10 : jamais pendant une vraie vidéo (elle garde l'écran allumé elle-même) ; reprise pour les photos du diaporama.
+    if (videoShown) return;
+    awakeElement();
     if (!awakeVideo || awakeVideo.srcObject) return;
     try {
       awakeCanvas = document.createElement('canvas');
@@ -337,7 +355,10 @@
   }
 
   function setAwake(on) {
-    if (on === awakeOn) { if (on) requestLock(); return; }
+    if (on === awakeOn) {
+      if (on) { requestLock(); startAwakeVideo(); }
+      return;
+    }
     awakeOn = on;
     if (on) {
       requestLock();
@@ -463,15 +484,51 @@
   function stopVideo() {
     if (!videoShown) return;
     videoShown = false;
+    clearTimeout(videoWatch);
+    videoWatch = null;
     videoBox.classList.remove('shown');
     clock.classList.remove('shown');
     paused.classList.remove('shown');
     if (now.kind === 'video') now = { kind: '' };
     spinOff();
     try { playerManager.stop(); } catch (e) { /* rien en lecture */ }
+    // Version 10 : la vidéo muette reprend pour les photos du diaporama (si l'écran doit rester allumé).
+    if (awakeOn) startAwakeVideo();
+  }
+
+  // ------------------------------------------------------------------ version 10 : vidéo illisible
+  // Une vidéo que le téléviseur ne sait pas montrer (format, définition) : le son et le temps avancent parfois sans aucune image. Le
+  // lecteur le dit au téléphone (qui affiche un message clair et passe à la suite dans un diaporama) au lieu d'un rond sans fin.
+  var videoWatch = null, videoStarted = false, videoReported = false;
+  var NO_START_MS = 20000;
+
+  function videoFailed(reason, code) {
+    if (!videoShown || videoReported) return;
+    videoReported = true;
+    var info = { type: 'videoError', reason: reason, code: code || 0, w: video.videoWidth || 0, h: video.videoHeight || 0, t: Math.round(video.currentTime || 0) };
+    stopVideo();
+    idle.classList.remove('hidden');
+    broadcastAll(info);
+  }
+
+  function checkPicture() {
+    if (!videoShown || videoReported) return;
+    // Le temps avance mais aucune image n'est décodée : format que le téléviseur ne sait pas afficher.
+    if ((video.currentTime || 0) > 2 && !video.videoWidth) videoFailed('noPicture');
   }
 
   function startVideo(data) {
+    videoStarted = false;
+    videoReported = false;
+    clearTimeout(videoWatch);
+    videoWatch = setTimeout(function () {
+      videoWatch = null;
+      if (!videoShown || videoReported) return;
+      if (!videoStarted) videoFailed('noStart');
+      else checkPicture();
+    }, NO_START_MS);
+    // Version 10 : la vidéo muette est arrêtée le temps de la vraie vidéo (avec ou sans le son).
+    stopAwakeVideo();
     // Version 9 : cadre photo « Les lire sans le son » — jamais de son (le téléphone le demande avec la vidéo).
     video.muted = data.muted === true;
     serial++;
@@ -487,7 +544,17 @@
     tellNow();
   }
 
-  video.addEventListener('playing', function () { spinOff(); paused.classList.remove('shown'); active(); flashClock(); });
+  video.addEventListener('playing', function () { videoStarted = true; spinOff(); paused.classList.remove('shown'); active(); flashClock(); });
+  // Version 10 : le rond part dès que l'image avance, même si l'événement « playing » s'est perdu.
+  video.addEventListener('timeupdate', function () {
+    if (!videoShown) return;
+    if (!video.paused && (video.currentTime || 0) > 0 && !videoStarted) { videoStarted = true; spinOff(); }
+    checkPicture();
+  });
+  video.addEventListener('error', function () {
+    var err = video.error;
+    videoFailed('error', err ? err.code : 0);
+  });
   video.addEventListener('waiting', function () { if (videoShown) spinner.classList.add('shown'); });
   // En pause : le signe « pause », le nom de l'application et la position restent affichés (règles de Google Cast).
   video.addEventListener('pause', function () {

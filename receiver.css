@@ -91,6 +91,8 @@ html, body {
   inset: 0;
   background: #000;
   visibility: hidden;
+  /* Version 10 : la vraie vidéo toujours au-dessus des photos, du fond flouté et de la vidéo muette (sous la date, le temps et le rond). */
+  z-index: 5;
 }
 #video-box.shown { visibility: visible; }
 
@@ -269,6 +271,7 @@ html, body {
 /* ---------- version 7 : vidéo muette qui garde l'écran du téléviseur allumé pendant un diaporama (sous tout le reste, noire) */
 #awake {
   position: absolute;
+  z-index: 0;
   inset: 0;
   width: 100%;
   height: 100%;
