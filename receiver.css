@@ -237,3 +237,27 @@ html, body {
 /* Version 5 : la date et le lieu, le temps de la vidéo et le rond de chargement sont au-dessus des photos (les couches des photos
    prennent un rang 1 ou 2 pendant une transition : sans rang, ces éléments passaient dessous et ne se voyaient jamais). */
 #info, #clock, #spinner { z-index: 7; }
+
+/* ---------- version 7 : fond flouté (comme sur le téléphone) */
+/* Une très petite image, préparée une fois par photo (floue et assombrie), simplement agrandie : aucun flou calculé à l'écran. */
+.layer .bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: scale(1.08);
+  display: none;
+}
+.layer.blur .bg { display: block; }
+.layer.blur .rot > img { background: transparent; }
+
+/* ---------- version 7 : vidéo muette qui garde l'écran du téléviseur allumé pendant un diaporama (sous tout le reste, noire) */
+#awake {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+  pointer-events: none;
+}

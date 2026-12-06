@@ -10,13 +10,15 @@
 </head>
 <body>
 <div id="stage">
+  <!-- Version 7 : vidéo muette, invisible (sous les photos), qui ne sert qu'à garder l'écran du téléviseur allumé pendant un diaporama. -->
+  <video id="awake" muted playsinline></video>
   <div id="idle">
     <img id="logo" src="logo.png" alt="">
     <div id="idle-name">Photos D'Labox</div>
     <div id="idle-load"></div>
   </div>
-  <div class="layer" id="layer-a"><div class="kb"><div class="rot"><img alt=""></div></div></div>
-  <div class="layer" id="layer-b"><div class="kb"><div class="rot"><img alt=""></div></div></div>
+  <div class="layer" id="layer-a"><canvas class="bg" width="64" height="36"></canvas><div class="kb"><div class="rot"><img alt=""></div></div></div>
+  <div class="layer" id="layer-b"><canvas class="bg" width="64" height="36"></canvas><div class="kb"><div class="rot"><img alt=""></div></div></div>
   <div id="veil"></div>
   <div id="video-box"><div class="rot"><video id="video" playsinline></video></div></div>
   <div id="spinner"></div>

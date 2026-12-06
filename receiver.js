@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 6;
+  var VERSION = 7;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -32,7 +32,7 @@
   // ------------------------------------------------------------------ outils
 
   function parts(layer) {
-    return { layer: layer, kb: layer.querySelector('.kb'), rot: layer.querySelector('.rot'), img: layer.querySelector('img') };
+    return { layer: layer, bg: layer.querySelector('.bg'), kb: layer.querySelector('.kb'), rot: layer.querySelector('.rot'), img: layer.querySelector('img') };
   }
 
   function setTurns(rot, turns, snap) {
@@ -200,6 +200,139 @@
     ['scale(1.18) translate(0,2.5%)', 'scale(1.05) translate(0,-2.5%)']
   ];
 
+  // ------------------------------------------------------------------ fond flouté (version 7)
+  //
+  // Comme sur le téléphone : derrière une photo qui ne remplit pas l'écran, la même photo très floue, agrandie et un peu assombrie, au
+  // lieu des bandes noires. Le Chromecast est peu puissant : aucun flou calculé à l'écran. Une très petite image (64 × 36 points) est
+  // préparée **une seule fois par photo** (dessinée réduite, floutée et assombrie dans ce petit cadre), puis seulement agrandie par
+  // l'affichage. Elle fait partie de la couche de la photo : pendant un fondu, elle change avec elle. Jamais pour une vidéo.
+
+  var BLUR_PX = 3;     // flou dans la petite image (en points de cette petite image)
+  var VEIL = 0.35;     // assombri comme sur le téléphone
+
+  function drawBackdrop(p, img, turns, on) {
+    p.layer.classList.toggle('blur', !!on);
+    if (!on || !p.bg || !p.bg.getContext) return;
+    try {
+      var c = p.bg, ctx = c.getContext('2d');
+      var w = c.width, h = c.height;
+      var t = ((turns | 0) % 4 + 4) % 4;
+      var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+      if (!iw || !ih) { p.layer.classList.remove('blur'); return; }
+      // L'image (tournée comme la photo) couvre tout le petit cadre, un peu plus grande pour que le flou n'éclaircisse pas les bords.
+      var rw = t % 2 ? ih : iw, rh = t % 2 ? iw : ih;
+      var s = Math.max(w / rw, h / rh) * 1.12;
+      ctx.save();
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, w, h);
+      try { ctx.filter = 'blur(' + BLUR_PX + 'px)'; } catch (e) { /* sans filtre : la réduction suffit à adoucir */ }
+      ctx.imageSmoothingEnabled = true;
+      ctx.translate(w / 2, h / 2);
+      ctx.rotate(t * Math.PI / 2);
+      ctx.drawImage(img, -iw * s / 2, -ih * s / 2, iw * s, ih * s);
+      ctx.restore();
+      ctx.fillStyle = 'rgba(0,0,0,' + VEIL + ')';
+      ctx.fillRect(0, 0, w, h);
+    } catch (e) {
+      p.layer.classList.remove('blur');
+    }
+  }
+
+  // ------------------------------------------------------------------ écran gardé allumé pendant un diaporama (version 7)
+  //
+  // Un diaporama ou un cadre photo n'est pas une « lecture » pour le téléviseur : après un moment, le Google TV passait en écran de
+  // veille. Pendant tout le diaporama (chaque photo arrive avec « slide »), le lecteur garde l'écran allumé :
+  //  - par le verrou d'écran du navigateur (Wake Lock), s'il existe sur cet appareil ;
+  //  - et par une très petite vidéo muette, noire, sous les photos, en boucle (une image par seconde, dessinée ici : aucun fichier).
+  // Il s'arrête de lui-même quand plus aucune photo du diaporama n'arrive (le plus long : 3 fois la durée d'une photo, 2 minutes au
+  // moins), ou quand le téléphone le demande (fin du diaporama). Le délai d'inactivité de la bibliothèque de Google est déjà désactivé
+  // (`disableIdleTimeout`, plus bas). Ce que le lecteur a pu faire est dit au téléphone (son journal), jamais écrit sur le téléviseur.
+
+  var awakeVideo = $('awake');
+  var awakeOn = false, awakeUntil = 0, awakeLock = null, awakeCanvas = null, awakeTick = null, awakeHow = '';
+
+  function awakeMethods() {
+    var how = [];
+    if (awakeLock) how.push('lock');
+    if (awakeVideo && !awakeVideo.paused && awakeVideo.srcObject) how.push('video');
+    return how.join('+') || 'none';
+  }
+
+  function tellAwake() {
+    var how = awakeOn ? awakeMethods() : '';
+    if (how === awakeHow) return;
+    awakeHow = how;
+    broadcastAll({ type: 'ack', of: 'awake', on: awakeOn, how: how });
+  }
+
+  function requestLock() {
+    if (!awakeOn || awakeLock || !navigator.wakeLock || !navigator.wakeLock.request) return;
+    navigator.wakeLock.request('screen').then(function (lock) {
+      if (!awakeOn) { try { lock.release(); } catch (e) { /* déjà rendu */ } return; }
+      awakeLock = lock;
+      lock.addEventListener('release', function () { if (awakeLock === lock) awakeLock = null; tellAwake(); });
+      tellAwake();
+    }, function () { tellAwake(); });
+  }
+
+  function startAwakeVideo() {
+    if (!awakeVideo || awakeVideo.srcObject) return;
+    try {
+      awakeCanvas = document.createElement('canvas');
+      awakeCanvas.width = 16;
+      awakeCanvas.height = 16;
+      if (!awakeCanvas.captureStream) return;
+      var g = awakeCanvas.getContext('2d');
+      var flip = false;
+      var draw = function () {
+        flip = !flip;
+        g.fillStyle = flip ? '#000' : '#010101';
+        g.fillRect(0, 0, 16, 16);
+      };
+      draw();
+      awakeVideo.muted = true;
+      awakeVideo.loop = true;
+      awakeVideo.srcObject = awakeCanvas.captureStream(1);
+      awakeTick = setInterval(draw, 1000);
+      var played = awakeVideo.play();
+      if (played && played.then) played.then(tellAwake, function () { tellAwake(); });
+    } catch (e) { /* appareil sans vidéo dessinée : le verrou d'écran seul */ }
+  }
+
+  function stopAwakeVideo() {
+    clearInterval(awakeTick);
+    awakeTick = null;
+    if (!awakeVideo) return;
+    try { awakeVideo.pause(); } catch (e) { /* déjà arrêtée */ }
+    awakeVideo.srcObject = null;
+    awakeCanvas = null;
+  }
+
+  function setAwake(on) {
+    if (on === awakeOn) { if (on) requestLock(); return; }
+    awakeOn = on;
+    if (on) {
+      requestLock();
+      startAwakeVideo();
+    } else {
+      if (awakeLock) { try { awakeLock.release(); } catch (e) { /* déjà rendu */ } }
+      awakeLock = null;
+      stopAwakeVideo();
+    }
+    tellAwake();
+  }
+
+  // Une photo du diaporama vient d'arriver : l'écran reste allumé jusqu'à la suivante (et un peu plus).
+  function awakeFor(m) {
+    var hold = Math.max(1000, m.hold || 5000) + Math.max(0, m.ms || 0);
+    awakeUntil = Date.now() + Math.max(120000, 3 * hold);
+    setAwake(true);
+  }
+
+  setInterval(function () { if (awakeOn && Date.now() > awakeUntil) setAwake(false); }, 30000);
+  // Le verrou d'écran est rendu par le navigateur quand la page est cachée : il est redemandé dès qu'elle revient.
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') requestLock(); });
+
   // ------------------------------------------------------------------ photo
 
   function showPhoto(m, senderId) {
@@ -219,6 +352,10 @@
       var inn = parts(layers[top]);
       inn.img.src = img.src;
       setTurns(inn.rot, m.turns || 0, true);
+      inn.layer._img = img;
+      inn.layer._blur = m.blur === true;
+      drawBackdrop(inn, img, m.turns || 0, inn.layer._blur);
+      if (m.slide) awakeFor(m);
       inn.kb.getAnimations && inn.kb.getAnimations().forEach(function (a) { a.cancel(); });
       inn.layer.style.zIndex = 2;
       out.layer.style.zIndex = 1;
@@ -257,6 +394,7 @@
   function clearPhotos() {
     serial++;
     stopAnimations();
+    layers.forEach(function (l) { l.classList.remove('blur'); l._img = null; });
     layers.forEach(function (l) { l.classList.remove('shown'); l.querySelector('img').removeAttribute('src'); });
     hasPhoto = false;
     if (now.kind === 'photo') now = { kind: '' };
@@ -520,13 +658,22 @@
         break;
       case 'rotate':
         if (videoShown) setTurns(videoRot, m.turns || 0, false);
-        else if (hasPhoto) setTurns(parts(layers[top]).rot, m.turns || 0, false);
+        else if (hasPhoto) {
+          var shownNow = parts(layers[top]);
+          setTurns(shownNow.rot, m.turns || 0, false);
+          if (shownNow.layer._img) drawBackdrop(shownNow, shownNow.layer._img, m.turns || 0, shownNow.layer._blur);
+        }
         send(event.senderId, { type: 'ack', of: 'rotate', turns: m.turns | 0 });
         break;
       case 'info':
         showInfo = !!m.show;
         info.classList.toggle('shown', showInfo && !!(infoDate.textContent || infoPlace.textContent));
         send(event.senderId, { type: 'ack', of: 'info', show: showInfo });
+        break;
+      case 'awake':
+        // Version 7 : le téléphone dit que le diaporama est fini (ou commence) ; l'écran n'est plus gardé allumé.
+        if (m.on === false) setAwake(false);
+        else { awakeUntil = Date.now() + 120000; setAwake(true); }
         break;
       case 'preload':
         preload(m.url);
@@ -544,7 +691,7 @@
         break;
       case 'ping':
         // Signe de vie du téléphone (toutes les 20 s) ; la réponse dit si le lecteur est toujours à l'écran.
-        send(event.senderId, { type: 'pong', visible: isVisible(), n: countSenders(), ours: true });
+        send(event.senderId, { type: 'pong', visible: isVisible(), n: countSenders(), ours: true, awake: awakeOn ? awakeMethods() : '' });
         break;
       case 'remote':
         // Plusieurs téléphones : la commande d'un téléphone (précédent, suivant, lecture / pause) est passée aux autres ; celui qui
@@ -613,7 +760,7 @@
     hiddenTimer = setTimeout(function () {
       hiddenTimer = null;
       if (isVisible()) return;
-      broadcastAll({ type: 'bye', reason: 'hidden' });
+      broadcastAll({ type: 'bye', reason: 'hidden', awake: awakeOn ? awakeMethods() : '' });
       setTimeout(function () { try { context.stop(); } catch (e) { window.close(); } }, 400);
     }, 8000);
   }
