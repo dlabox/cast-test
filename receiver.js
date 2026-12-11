@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 10;
+  var VERSION = 11;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -737,9 +737,14 @@
 
   // ------------------------------------------------------------------ messages du téléphone
 
+  // Version 11 — seules les vraies commandes comptent comme une activité. Avant, tout message en était une, y compris le signe de vie
+  // que le téléphone envoie toutes les 20 secondes : l'image n'était plus jamais assombrie après 5 minutes, l'écran d'attente ne venait
+  // plus après 20 minutes et le lecteur ne se fermait plus tant qu'un téléphone restait connecté.
+  var COMMANDS = { photo: true, rotate: true, info: true, countdown: true, remote: true, clear: true };
+
   function onMessage(event) {
     var m = event.data || {};
-    active();
+    if (COMMANDS[m.type]) active();
     // Ce téléphone parle sur notre canal : c'est un téléphone D'Labox.
     var known = countSenders();
     if (event.senderId) ours[event.senderId] = Date.now();
