@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 11;
+  var VERSION = 12;
   var NS = 'urn:x-cast:fr.dlabox.photos';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -593,6 +593,7 @@
 
   function toIdle() {
     stopCountdown();
+    musicStop();
     stopVideo();
     clearPhotos();
     setInfo('', '');
@@ -735,12 +736,104 @@
 
   document.addEventListener('keydown', onKey);
 
+  // ------------------------------------------------------------------ musique (version 12)
+  //
+  // Le téléphone donne la liste des morceaux (adresses de son petit serveur, dans l'ordre où les jouer), le volume, puis « pause »,
+  // « reprise », « arrêt ». Ici, on ne fait que jouer : fondu de 2 s au début et à la fin de chaque morceau, et pour se taire ou
+  // reprendre ; la liste tourne en boucle. Jamais de musique en mode cadre photo : le téléphone n'en envoie pas. Aucune donnée gardée.
+
+  var music = $('music');
+  var musicList = [], musicAt = 0, musicVolume = 0.6, musicGain = 0, musicWanted = false, musicTimer = null, musicSender = null;
+  var FADE_MS = 2000, STEP_MS = 100;
+
+  function musicEnvelope() {
+    var d = music.duration, t = music.currentTime;
+    if (!d || !isFinite(d)) return 1;
+    return Math.max(0, Math.min(1, t * 1000 / FADE_MS, (d - t) * 1000 / FADE_MS));
+  }
+
+  function musicTick() {
+    var step = STEP_MS / FADE_MS;
+    musicGain = musicWanted ? Math.min(1, musicGain + step) : Math.max(0, musicGain - step);
+    try { music.volume = Math.max(0, Math.min(1, musicVolume * musicGain * musicEnvelope())); } catch (e) { /* valeur refusée */ }
+    if (!musicWanted && musicGain <= 0) {
+      try { music.pause(); } catch (e) { /* déjà en pause */ }
+      clearInterval(musicTimer);
+      musicTimer = null;
+    }
+  }
+
+  function musicRun() {
+    if (!musicTimer) musicTimer = setInterval(musicTick, STEP_MS);
+  }
+
+  function musicPlay() {
+    var p = music.play();
+    if (p && p.catch) p.catch(function () { musicFailed('lecture refusée'); });
+  }
+
+  function musicOpen(i) {
+    if (!musicList.length) return;
+    musicAt = i % musicList.length;
+    music.src = musicList[musicAt];
+    music.volume = 0;
+    if (musicWanted) musicPlay();
+  }
+
+  function musicFailed(why) {
+    musicWanted = false;
+    musicGain = 0;
+    try { music.pause(); } catch (e) { /* rien */ }
+    music.removeAttribute('src');
+    musicList = [];
+    var to = musicSender;
+    if (to) send(to, { type: 'musicError', reason: String(why || '') });
+  }
+
+  function musicStop() {
+    musicWanted = false;
+    musicRun();
+    setTimeout(function () {
+      if (musicWanted) return;
+      try { music.pause(); } catch (e) { /* rien */ }
+      music.removeAttribute('src');
+      musicList = [];
+    }, FADE_MS + 200);
+  }
+
+  music.addEventListener('ended', function () { if (musicList.length) musicOpen(musicAt + 1); });
+  music.addEventListener('error', function () { if (musicList.length) musicFailed('fichier illisible'); });
+
+  function onMusic(m, senderId) {
+    var action = String(m.action || '');
+    if (typeof m.volume === 'number') musicVolume = Math.max(0, Math.min(1, m.volume));
+    if (action === 'play' && m.urls && m.urls.length) {
+      musicSender = senderId;
+      musicList = m.urls.map(String);
+      musicWanted = m.audible !== false;
+      musicGain = 0;
+      musicOpen(0);
+      musicRun();
+    } else if (action === 'pause') {
+      musicWanted = false;
+      musicRun();
+    } else if (action === 'resume') {
+      if (!musicList.length) return;
+      musicWanted = true;
+      musicPlay();
+      musicRun();
+    } else if (action === 'stop') {
+      musicStop();
+    }
+    send(senderId, { type: 'ack', of: 'music', action: action, playing: musicWanted, tracks: musicList.length });
+  }
+
   // ------------------------------------------------------------------ messages du téléphone
 
   // Version 11 — seules les vraies commandes comptent comme une activité. Avant, tout message en était une, y compris le signe de vie
   // que le téléphone envoie toutes les 20 secondes : l'image n'était plus jamais assombrie après 5 minutes, l'écran d'attente ne venait
   // plus après 20 minutes et le lecteur ne se fermait plus tant qu'un téléphone restait connecté.
-  var COMMANDS = { photo: true, rotate: true, info: true, countdown: true, remote: true, clear: true };
+  var COMMANDS = { photo: true, rotate: true, info: true, countdown: true, remote: true, clear: true, music: true };
 
   function onMessage(event) {
     var m = event.data || {};
@@ -782,6 +875,7 @@
         break;
       case 'clear':
         stopCountdown();
+        musicStop();
         stopVideo();
         clearPhotos();
         setInfo('', '');
@@ -805,7 +899,8 @@
         } catch (e) { /* personne d'autre */ }
         break;
       case 'music':
-        // Réservé à la musique de fond du diaporama (plus tard) : ignoré aujourd'hui.
+        // Version 12 : la musique du diaporama et du film des Souvenirs.
+        onMusic(m, event.senderId);
         break;
       default:
         break;
